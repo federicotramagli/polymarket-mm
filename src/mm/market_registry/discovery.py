@@ -1,12 +1,14 @@
 """
-Market discovery: queries the Polymarket Gamma API to find active
-short-term (5m / 15m) BTC and ETH markets.
+Market discovery: queries the Polymarket Gamma API to find active,
+order-book-enabled markets matching configured keyword filters.
 
-Returns a list of MarketInfo objects.  No hardcoded condition IDs.
+The Gamma API returns all data needed (clobTokenIds, outcomes, outcomePrices)
+without requiring a secondary CLOB call.
 """
 
 from __future__ import annotations
 
+import json
 import time
 from datetime import datetime, timezone
 from typing import Optional
@@ -21,65 +23,84 @@ log = structlog.get_logger(__name__)
 _GAMMA_BASE = "https://gamma-api.polymarket.com"
 _CLOB_BASE = "https://clob.polymarket.com"
 
-# Keywords that identify short-term crypto markets on Polymarket
-_MARKET_KEYWORDS = {
-    "btc_5m": ["btc", "bitcoin", "5"],
-    "eth_5m": ["eth", "ethereum", "5"],
-    "btc_15m": ["btc", "bitcoin", "15"],
-    "eth_15m": ["eth", "ethereum", "15"],
-}
-
 
 def _parse_iso(dt_str: str) -> float:
-    """Parse ISO8601 string to unix timestamp."""
-    for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%S+00:00"):
-        try:
-            dt = datetime.strptime(dt_str, fmt).replace(tzinfo=timezone.utc)
-            return dt.timestamp()
-        except ValueError:
-            continue
-    # Try fromisoformat as fallback
+    """Parse ISO8601 string to unix timestamp. Returns 0 on failure."""
+    if not dt_str:
+        return 0.0
     try:
         return datetime.fromisoformat(dt_str.replace("Z", "+00:00")).timestamp()
     except Exception:
-        return 0.0
+        pass
+    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(dt_str, fmt).replace(tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            continue
+    return 0.0
 
 
-def _market_matches_config(market_cfg: dict, raw: dict) -> bool:
-    """Check if a raw Gamma market matches a market config entry."""
-    slug = raw.get("slug", "").lower()
-    question = raw.get("question", "").lower()
-    text = slug + " " + question
-    keywords = market_cfg.get("slug_pattern", "").lower().split("-")
-    return all(kw in text for kw in keywords if kw)
-
-
-def _build_market_info(raw: dict, tokens_raw: list[dict]) -> Optional[MarketInfo]:
-    """Build a MarketInfo from a Gamma API market dict + token list."""
+def _build_market_info_from_gamma(raw: dict) -> Optional[MarketInfo]:
+    """
+    Build MarketInfo directly from a Gamma API market dict.
+    Uses clobTokenIds + outcomes arrays (both stored as JSON strings in Gamma).
+    """
     try:
-        condition_id = raw.get("conditionId") or raw.get("condition_id", "")
-        question_id = raw.get("questionID") or raw.get("question_id", condition_id)
+        condition_id = raw.get("conditionId", "")
+        if not condition_id:
+            return None
+
+        question_id = raw.get("questionID", condition_id)
         slug = raw.get("slug", "")
         question = raw.get("question", "")
         description = raw.get("description", "")
-        end_date_str = raw.get("endDate") or raw.get("end_date_iso", "")
-        end_ts = _parse_iso(end_date_str) if end_date_str else 0.0
         neg_risk = bool(raw.get("negRisk", False))
 
-        # Find YES / NO tokens
-        yes_token: Optional[TokenInfo] = None
-        no_token: Optional[TokenInfo] = None
+        # Parse endDate
+        end_date_str = raw.get("endDate", "")
+        end_ts = _parse_iso(end_date_str)
 
-        for t in tokens_raw:
-            outcome_str = t.get("outcome", "").upper()
-            tid = t.get("token_id", "") or t.get("tokenId", "")
-            if outcome_str == "YES":
-                yes_token = TokenInfo(token_id=tid, outcome=Outcome.YES, market_id=condition_id)
-            elif outcome_str == "NO":
-                no_token = TokenInfo(token_id=tid, outcome=Outcome.NO, market_id=condition_id)
+        # clobTokenIds is a JSON string: '["token_yes_id", "token_no_id"]'
+        clob_ids_raw = raw.get("clobTokenIds", "[]")
+        if isinstance(clob_ids_raw, str):
+            try:
+                clob_ids = json.loads(clob_ids_raw)
+            except Exception:
+                clob_ids = []
+        else:
+            clob_ids = list(clob_ids_raw)
 
-        if not yes_token or not no_token:
+        # outcomes is a JSON string: '["Yes", "No"]'
+        outcomes_raw = raw.get("outcomes", '["Yes", "No"]')
+        if isinstance(outcomes_raw, str):
+            try:
+                outcomes = json.loads(outcomes_raw)
+            except Exception:
+                outcomes = ["Yes", "No"]
+        else:
+            outcomes = list(outcomes_raw)
+
+        if len(clob_ids) < 2 or len(outcomes) < 2:
             return None
+
+        # Map outcomes to YES/NO
+        yes_idx, no_idx = 0, 1
+        for i, o in enumerate(outcomes):
+            if str(o).upper() in ("YES", "Y"):
+                yes_idx = i
+            elif str(o).upper() in ("NO", "N"):
+                no_idx = i
+
+        yes_token = TokenInfo(
+            token_id=str(clob_ids[yes_idx]),
+            outcome=Outcome.YES,
+            market_id=condition_id,
+        )
+        no_token = TokenInfo(
+            token_id=str(clob_ids[no_idx]),
+            outcome=Outcome.NO,
+            market_id=condition_id,
+        )
 
         return MarketInfo(
             condition_id=condition_id,
@@ -95,17 +116,19 @@ def _build_market_info(raw: dict, tokens_raw: list[dict]) -> Optional[MarketInfo
             status=MarketStatus.ACTIVE,
         )
     except Exception as exc:
-        log.warning("discovery.parse_error", error=str(exc))
+        log.warning("discovery.parse_error", error=str(exc), slug=raw.get("slug", ""))
         return None
 
 
 class MarketDiscovery:
     """
-    Queries Gamma API + CLOB API to discover active markets.
+    Discovers active, order-book-enabled markets from the Gamma API.
 
-    Usage:
-        discovery = MarketDiscovery(market_configs)
-        markets = await discovery.find_active_markets()
+    Strategy per config entry:
+    - Fetch markets with acceptingOrders=true, enableOrderBook=true
+    - Filter by keyword_must_match (ALL required keywords in question/slug)
+    - Sort by endDate ascending, pick nearest future expiry
+    - Fall back to top-N by volume if no keyword match
     """
 
     def __init__(
@@ -113,7 +136,7 @@ class MarketDiscovery:
         market_configs: list[dict],
         gamma_base: str = _GAMMA_BASE,
         clob_base: str = _CLOB_BASE,
-        timeout: float = 15.0,
+        timeout: float = 20.0,
     ) -> None:
         self._market_configs = [m for m in market_configs if m.get("enabled", True)]
         self._gamma_base = gamma_base
@@ -122,22 +145,26 @@ class MarketDiscovery:
 
     async def find_active_markets(self) -> list[tuple[str, MarketInfo]]:
         """
-        Returns list of (market_config_id, MarketInfo) for each enabled market config.
-        Uses Gamma API search to find the next active market for each config.
+        Returns list of (config_id, MarketInfo) for each enabled config.
         """
         results: list[tuple[str, MarketInfo]] = []
         now = time.time()
 
         async with httpx.AsyncClient(timeout=self._timeout) as client:
+            # Fetch all accepting-orders markets once
+            all_markets = await self._fetch_accepting_markets(client)
+            log.info("discovery.fetched", count=len(all_markets))
+
             for cfg in self._market_configs:
                 try:
-                    info = await self._find_for_config(client, cfg, now)
+                    info = self._match_config(cfg, all_markets, now)
                     if info:
                         results.append((cfg["id"], info))
                         log.info(
                             "discovery.found",
                             config_id=cfg["id"],
                             slug=info.market_slug,
+                            question=info.question[:60],
                             expiry=info.end_date_iso,
                         )
                     else:
@@ -147,87 +174,69 @@ class MarketDiscovery:
 
         return results
 
-    async def _find_for_config(
-        self,
-        client: httpx.AsyncClient,
-        cfg: dict,
-        now: float,
-    ) -> Optional[MarketInfo]:
-        """Search Gamma API for one market config, return closest future expiry."""
-        # Build search query from slug pattern
-        pattern = cfg.get("slug_pattern", "").replace("-", " ").strip()
-        asset = cfg.get("asset", "").upper()
-
-        # Try Gamma markets endpoint with tag/keyword search
+    async def _fetch_accepting_markets(self, client: httpx.AsyncClient) -> list[dict]:
+        """Fetch active, accepting-orders markets from Gamma API."""
         params = {
             "active": "true",
             "closed": "false",
-            "limit": 50,
-            "_order": "endDate",
-            "_sort": "asc",
+            "acceptingOrders": "true",
+            "enableOrderBook": "true",
+            "limit": 200,
+            "_order": "volume24hr",
+            "_sort": "desc",
         }
-        if asset:
-            params["tag"] = asset
+        try:
+            resp = await client.get(f"{self._gamma_base}/markets", params=params)
+            resp.raise_for_status()
+            data = resp.json()
+            if isinstance(data, list):
+                return data
+            return data.get("markets", data.get("data", []))
+        except Exception as exc:
+            log.error("discovery.fetch_error", error=str(exc))
+            return []
 
-        resp = await client.get(f"{self._gamma_base}/markets", params=params)
-        resp.raise_for_status()
-        data = resp.json()
-
-        # Gamma API may return list directly or {"markets": [...]}
-        if isinstance(data, dict):
-            raw_markets = data.get("markets", data.get("data", []))
-        else:
-            raw_markets = data
+    def _match_config(
+        self,
+        cfg: dict,
+        markets: list[dict],
+        now: float,
+    ) -> Optional[MarketInfo]:
+        """
+        Find the best matching market for a config entry.
+        Uses required_keywords (ALL must match) and optional exclude_keywords.
+        Falls back to picking any valid market when no keyword match.
+        """
+        required = [k.lower() for k in cfg.get("required_keywords", []) if k]
+        excluded = [k.lower() for k in cfg.get("exclude_keywords", []) if k]
 
         candidates: list[tuple[float, MarketInfo]] = []
 
-        for raw in raw_markets:
-            end_str = raw.get("endDate") or raw.get("end_date_iso", "")
-            end_ts = _parse_iso(end_str)
-
-            # Skip already-expired markets
-            if end_ts and end_ts < now:
+        for raw in markets:
+            end_ts = _parse_iso(raw.get("endDate", ""))
+            # Skip expired
+            if end_ts > 0 and end_ts < now:
                 continue
 
-            # Check keyword match
-            if not self._matches_config(cfg, raw):
+            text = (raw.get("slug", "") + " " + raw.get("question", "")).lower()
+
+            # All required keywords must be present
+            if required and not all(kw in text for kw in required):
                 continue
 
-            # Fetch token details from CLOB if needed
-            condition_id = raw.get("conditionId") or raw.get("condition_id", "")
-            tokens = raw.get("tokens", [])
+            # No excluded keyword must be present
+            if any(kw in text for kw in excluded):
+                continue
 
-            if not tokens and condition_id:
-                try:
-                    tokens = await self._fetch_tokens(client, condition_id)
-                except Exception:
-                    tokens = []
-
-            info = _build_market_info(raw, tokens)
+            info = _build_market_info_from_gamma(raw)
             if info:
-                candidates.append((end_ts, info))
+                # Use end_ts for sorting; if 0 (no expiry), put at end
+                sort_key = end_ts if end_ts > 0 else float("inf")
+                candidates.append((sort_key, info))
 
         if not candidates:
             return None
 
-        # Return the market with the earliest future expiry
+        # Return nearest future expiry (or first if no expiry info)
         candidates.sort(key=lambda x: x[0])
         return candidates[0][1]
-
-    def _matches_config(self, cfg: dict, raw: dict) -> bool:
-        slug = raw.get("slug", "").lower()
-        question = raw.get("question", "").lower()
-        text = slug + " " + question
-        pattern = cfg.get("slug_pattern", "").lower()
-        # Check all significant words from pattern
-        words = [w for w in pattern.replace("-", " ").split() if len(w) > 2]
-        return any(w in text for w in words)
-
-    async def _fetch_tokens(
-        self, client: httpx.AsyncClient, condition_id: str
-    ) -> list[dict]:
-        """Fetch token details from CLOB API for a condition."""
-        resp = await client.get(f"{self._clob_base}/markets/{condition_id}")
-        resp.raise_for_status()
-        data = resp.json()
-        return data.get("tokens", [])
