@@ -1,0 +1,76 @@
+mode: paper
+venue: polymarket
+
+# ─── Capital ──────────────────────────────────────────────────────────────────
+paper:
+  starting_balance_usdc: 10000.0
+
+# ─── Markets ──────────────────────────────────────────────────────────────────
+markets:
+  - id: btc_5m
+    slug_pattern: "will-btc-price-go-up-by-more-than"
+    resolution_minutes: 5
+    asset: BTC
+    enabled: true
+  - id: eth_5m
+    slug_pattern: "will-eth-price-go-up-by-more-than"
+    resolution_minutes: 5
+    asset: ETH
+    enabled: true
+  - id: btc_15m
+    slug_pattern: "will-btc"
+    resolution_minutes: 15
+    asset: BTC
+    enabled: false
+  - id: eth_15m
+    slug_pattern: "will-eth"
+    resolution_minutes: 15
+    asset: ETH
+    enabled: false
+
+# ─── Quote Engine ─────────────────────────────────────────────────────────────
+quote_engine:
+  # Avellaneda-Stoikov / bs-p parameters
+  gamma: 0.08                   # risk-aversion coefficient
+  k: 1.40                       # order-arrival/liquidity coefficient
+  sigma_b_default: 0.25         # default belief volatility if not calibrated
+  min_edge_bps: 30              # minimum required edge in basis points
+  min_spread_bps: 20            # minimum quoted spread in basis points
+  max_spread_bps: 2000          # maximum quoted spread (widen near expiry)
+  base_order_size: 20.0         # USDC notional per quote leg
+  max_order_size: 100.0         # hard cap per order
+
+# ─── Risk Engine ──────────────────────────────────────────────────────────────
+risk:
+  max_notional_per_market: 500.0        # USDC gross notional per market
+  max_inventory_tokens: 200.0           # max signed inventory per outcome
+  stale_quote_age_ms: 5000              # cancel quotes older than this
+  max_open_orders: 20                   # total open orders across all markets
+  stop_quoting_before_expiry_sec: 120   # stop new quotes within 2 min of expiry
+  inventory_skew_threshold: 50.0        # tokens at which size bias kicks in
+  inventory_skew_reduction: 0.5         # reduce size by this fraction at threshold
+  error_cooldown_sec: 30                # pause after N consecutive errors
+  max_consecutive_errors: 3
+  kill_switch: false                    # global kill switch
+
+# ─── Execution ────────────────────────────────────────────────────────────────
+execution:
+  quote_refresh_ms: 2000          # re-quote interval
+  order_timeout_ms: 30000         # cancel unfilled orders after this
+
+# ─── Market Discovery ─────────────────────────────────────────────────────────
+discovery:
+  refresh_interval_sec: 60
+  gamma_api_base: "https://gamma-api.polymarket.com"
+  clob_api_base: "https://clob.polymarket.com"
+  ws_market_url: "wss://ws-subscriptions-clob.polymarket.com/ws/market"
+  ws_user_url: "wss://ws-subscriptions-clob.polymarket.com/ws/user"
+
+# ─── Storage ──────────────────────────────────────────────────────────────────
+storage:
+  db_path: "data/paper_trading.db"
+
+# ─── Logging ──────────────────────────────────────────────────────────────────
+logging:
+  level: INFO
+  json: false
