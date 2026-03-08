@@ -88,7 +88,7 @@ class MarketDataFeed:
             ping_timeout=30,
             open_timeout=20,
         ) as ws:
-            sub_msg = {"assets_ids": tokens}
+            sub_msg = {"assets_ids": tokens, "type": "Market"}
             await ws.send(json.dumps(sub_msg))
             log.info("market_data_feed.subscribed", count=len(tokens))
 

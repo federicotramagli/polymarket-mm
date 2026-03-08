@@ -109,6 +109,7 @@ class Application:
         executor = ExecutionEngine(
             broker=broker,
             max_quote_age_ms=exec_cfg.get("order_timeout_ms", 30_000),
+            bus=bus,
         )
 
         # ── Portfolio ─────────────────────────────────────────────────────────

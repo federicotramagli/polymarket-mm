@@ -312,9 +312,9 @@ class BspQuoteEngine(IQuoteEngine):
         skew = x_t - r_x  # positive = pushed quotes down (long inventory)
         spread_logit = logit(ask_p) - logit(bid_p)
 
-        log.debug(
+        log.info(
             "bsp.quote",
-            token_id=token_id,
+            token_id=token_id[:16],
             outcome=outcome.value,
             mid=round(mid, 4),
             bid=round(bid_p, 4),

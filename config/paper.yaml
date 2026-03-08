@@ -10,20 +10,19 @@ paper:
 # and exclude_keywords (none must appear).
 # Markets are fetched from Gamma API with acceptingOrders=true.
 markets:
-  - id: bitcoin_price
-    required_keywords: ["bitcoin"]
+  # ETH 5-minute Up/Down rolling market (direct slug fetch)
+  - id: eth_5m
+    slug_prefix: "eth-updown-5m"
+    cadence_sec: 300
     exclude_keywords: []
     enabled: true
 
-  - id: ukraine_ceasefire
-    required_keywords: ["ceasefire"]
+  # BTC 5-minute Up/Down rolling market (direct slug fetch)
+  - id: btc_5m
+    slug_prefix: "btc-updown-5m"
+    cadence_sec: 300
     exclude_keywords: []
     enabled: true
-
-  - id: gta_vi
-    required_keywords: ["gta"]
-    exclude_keywords: []
-    enabled: false
 
 # ─── Quote Engine ─────────────────────────────────────────────────────────────
 quote_engine:
@@ -42,7 +41,7 @@ risk:
   max_inventory_tokens: 200.0
   stale_quote_age_ms: 5000
   max_open_orders: 20
-  stop_quoting_before_expiry_sec: 86400    # 1 day for long-duration markets
+  stop_quoting_before_expiry_sec: 30       # stop 30s before expiry (5m markets)
   inventory_skew_threshold: 50.0
   inventory_skew_reduction: 0.5
   error_cooldown_sec: 30

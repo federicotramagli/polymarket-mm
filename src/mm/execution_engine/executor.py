@@ -17,6 +17,7 @@ from typing import Optional
 
 import structlog
 
+from mm.core.events import EventBus, OrderSubmittedEvent
 from mm.core.interfaces import IBroker
 from mm.core.models import (
     Order,
@@ -43,9 +44,11 @@ class ExecutionEngine:
         self,
         broker: IBroker,
         max_quote_age_ms: float = 30_000,
+        bus: Optional[EventBus] = None,
     ) -> None:
         self._broker = broker
         self._max_age_ms = max_quote_age_ms
+        self._bus = bus
 
         # token_id → {Side → order_id}
         self._active_quotes: dict[str, dict[Side, str]] = {}
@@ -129,6 +132,8 @@ class ExecutionEngine:
         placed = await self._broker.place_order(order)
         if placed.status not in (OrderStatus.REJECTED,):
             self._active_quotes.setdefault(decision.token_id, {})[side] = placed.order_id
+            if self._bus:
+                await self._bus.publish(OrderSubmittedEvent(order=placed))
 
     async def _cancel_side(self, token_id: str, side: Side) -> None:
         existing_id = self._active_quotes.get(token_id, {}).get(side)

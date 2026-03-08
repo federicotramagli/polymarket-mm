@@ -82,20 +82,47 @@ class BookStore:
 
     def process_ws_message(self, msg: dict) -> list[tuple[str, OrderBook]]:
         """
-        Parse a raw Polymarket WS message and update book(s).
+        Parse a raw Polymarket CLOB WS message and update book(s).
         Returns list of (token_id, updated_book).
 
-        Handles both 'book' (snapshot) and 'price_change' (delta) event types.
+        Polymarket WS format (type="Market"):
+          Snapshot: {"asset_id": "...", "bids": [...], "asks": [...], ...}
+          Delta:    {"price_changes": [{"asset_id": "...", "side": "BUY"/"SELL",
+                                        "price": "0.51", "size": "100", ...}, ...]}
+
+        Legacy event_type format also supported for compatibility.
         """
         updated: list[tuple[str, OrderBook]] = []
 
+        # ── Snapshot: top-level asset_id + bids/asks ──────────────────────────
+        if "asset_id" in msg and ("bids" in msg or "asks" in msg):
+            token_id = msg["asset_id"]
+            raw_bids = {float(b["price"]): float(b["size"]) for b in msg.get("bids", [])}
+            raw_asks = {float(a["price"]): float(a["size"]) for a in msg.get("asks", [])}
+            book = self.apply_snapshot(token_id, raw_bids, raw_asks)
+            updated.append((token_id, book))
+            return updated
+
+        # ── Delta: price_changes list ─────────────────────────────────────────
+        if "price_changes" in msg:
+            for change in msg["price_changes"]:
+                token_id = change.get("asset_id", "")
+                raw_side = change.get("side", "").upper()   # "BUY" or "SELL"
+                side = "bid" if raw_side == "BUY" else "ask"
+                price = float(change.get("price", 0))
+                size = float(change.get("size", 0))
+                if token_id and side:
+                    book = self.apply_delta(token_id, side, price, size)
+                    updated.append((token_id, book))
+            return updated
+
+        # ── Legacy event_type format ──────────────────────────────────────────
         event_type = msg.get("event_type", "")
 
         if event_type == "book":
             token_id = msg.get("asset_id", "")
             if not token_id:
                 return []
-
             raw_bids = {float(b["price"]): float(b["size"]) for b in msg.get("bids", [])}
             raw_asks = {float(a["price"]): float(a["size"]) for a in msg.get("asks", [])}
             book = self.apply_snapshot(token_id, raw_bids, raw_asks)
@@ -104,7 +131,7 @@ class BookStore:
         elif event_type == "price_change":
             for change in msg.get("changes", []):
                 token_id = change.get("asset_id", "")
-                side = change.get("side", "").lower()  # "BID" -> "bid"
+                side = change.get("side", "").lower()
                 price = float(change.get("price", 0))
                 size = float(change.get("size", 0))
                 if token_id and side:

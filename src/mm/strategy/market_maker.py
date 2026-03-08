@@ -27,6 +27,7 @@ from mm.core.events import (
     FillEvent,
     MarketExpiryEvent,
     MarketResolvedEvent,
+    OrderSubmittedEvent,
     RolloverEvent,
 )
 from mm.core.interfaces import IBroker, IQuoteEngine, IRiskEngine
@@ -96,6 +97,7 @@ class MarketMakerStrategy:
         # Subscribe to events
         self._bus.subscribe(BookUpdateEvent, self._on_book_update)
         self._bus.subscribe(FillEvent, self._on_fill)
+        self._bus.subscribe(OrderSubmittedEvent, self._on_order_submitted)
         self._bus.subscribe(MarketExpiryEvent, self._on_market_expiry)
         self._bus.subscribe(RolloverEvent, self._on_rollover)
 
@@ -134,9 +136,9 @@ class MarketMakerStrategy:
         # Only quote YES token (NO is symmetric — 1 - YES price)
         # Can extend to both independently if desired
         for token_info in [market.token_yes, market.token_no]:
-            book = self._book_store.get_book(token_info.token_id)
-            if book is None:
-                continue  # no book data yet
+            # get_or_create: if no WS snapshot yet, use empty book (mid=0.5, sigma_b_default)
+            # This is correct for 5m markets that start near 50/50 with no CLOB liquidity
+            book = self._book_store.get_or_create(token_info.token_id)
 
             inventory = self._inventory.get_inventory(token_info.token_id)
             tau = max(market.seconds_to_expiry / _YEAR_SECONDS, 1e-4)
@@ -196,6 +198,11 @@ class MarketMakerStrategy:
             market=fill.market_id[:8],
         )
         await self._store.save_fill(fill)
+
+    # ── Order submitted handler ───────────────────────────────────────────────
+
+    async def _on_order_submitted(self, event: OrderSubmittedEvent) -> None:
+        await self._store.save_order(event.order)
 
     # ── Expiry / rollover handlers ────────────────────────────────────────────
 
